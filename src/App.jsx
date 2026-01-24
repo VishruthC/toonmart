@@ -221,11 +221,14 @@ const ToastContainer = ({ toasts, removeToast }) => (
     {toasts.map(toast => (
       <div 
         key={toast.id} 
-        onClick={toast.action}
+        onClick={() => { 
+            if (toast.action) toast.action();
+            removeToast(toast.id); 
+        }}
         className={`pointer-events-auto flex items-start gap-3 p-4 rounded-xl border-4 border-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] min-w-[300px] animate-in slide-in-from-right-full duration-300 ${
           toast.type === 'error' ? 'bg-red-100 text-red-900' : 
           toast.type === 'success' ? 'bg-green-100 text-green-900' : 'bg-white text-slate-900'
-        } ${toast.action ? 'cursor-pointer hover:bg-slate-50' : ''}`}
+        } ${toast.action ? 'cursor-pointer hover:bg-yellow-50 border-yellow-500' : ''}`}
       >
         <div className={`p-2 rounded-full border-2 border-black ${
           toast.type === 'error' ? 'bg-red-400 text-white' : 
@@ -237,6 +240,7 @@ const ToastContainer = ({ toasts, removeToast }) => (
         <div className="flex-1">
           <h4 className="font-black uppercase text-sm mb-1">{toast.title}</h4>
           <p className="font-bold text-sm leading-tight opacity-90">{toast.message}</p>
+          {toast.action && <p className="text-xs font-bold text-blue-600 mt-1 underline">Click to open</p>}
         </div>
         <button onClick={(e) => { e.stopPropagation(); removeToast(toast.id); }} className="hover:bg-black/10 p-1 rounded"><X className="w-4 h-4"/></button>
       </div>
@@ -325,11 +329,13 @@ export default function App() {
 
   // --- TOAST HELPER ---
   const addToast = (title, message, type = 'info', action = null) => {
-    const id = Date.now();
+    const id = Date.now() + Math.random();
     setToasts(prev => [...prev, { id, title, message, type, action }]);
-    setTimeout(() => {
-      setToasts(prev => prev.filter(t => t.id !== id));
-    }, 4000);
+    if (!action) {
+        setTimeout(() => {
+        setToasts(prev => prev.filter(t => t.id !== id));
+        }, 5000);
+    }
   };
 
   const removeToast = (id) => setToasts(prev => prev.filter(t => t.id !== id));
@@ -348,7 +354,6 @@ export default function App() {
   };
 
   // --- SAFEGUARD: AUTH STATE SYNC ---
-  // This useEffect ensures that if there is no user, admin rights and cart are revoked immediately.
   useEffect(() => {
     if (!user) {
       setIsAdmin(false);
@@ -361,12 +366,10 @@ export default function App() {
   useEffect(() => {
     document.title = "ToonMart";
     
-    // Cleanup any lingering demo/local sessions to ensure fresh start
+    // Cleanup any lingering demo/local sessions
     localStorage.removeItem('toonmart_user'); 
     localStorage.removeItem('toonmart_cart');
 
-    // DETECT PASSWORD RESET LINK FROM EMAIL
-    // Firebase auth actions send 'mode' and 'oobCode' query parameters
     const params = new URLSearchParams(window.location.search);
     const mode = params.get('mode');
     const oobCode = params.get('oobCode');
@@ -374,7 +377,6 @@ export default function App() {
     if (mode === 'resetPassword' && oobCode) {
         setResetCode(oobCode);
         setCurrentPage('resetPassword');
-        // Clean URL to look nicer
         window.history.replaceState({}, document.title, window.location.pathname);
     }
 
@@ -384,22 +386,32 @@ export default function App() {
       setIsLoggedIn(false);
       setIsAdmin(false);
       setCart([]);
+      
+      // Load DEMO Orders from LocalStorage
+      const savedOrders = localStorage.getItem('toonmart_demo_orders');
+      if (savedOrders) {
+          try {
+              const parsedOrders = JSON.parse(savedOrders).map(o => ({
+                  ...o,
+                  date: new Date(o.date) // Restore Date object
+              }));
+              setOrders(parsedOrders);
+          } catch(e) {
+              console.error("Failed to load demo orders", e);
+          }
+      }
     };
 
     if (isFirebaseReady) {
       const initAuth = async () => {
-        // FORCE SIGN OUT on initial load
         await signOut(auth).catch(() => {});
       };
       initAuth();
       
       const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
         setUser(currentUser);
-        // CRITICAL FIX: Anonymous users are NOT considered "Logged In" for profile purposes
-        // This prevents the blank profile issue.
         if (currentUser && !currentUser.isAnonymous) {
             setIsLoggedIn(true);
-            // SIMPLE ADMIN CHECK: In a real app, use Custom Claims or Firestore User Role
             setIsAdmin(currentUser.email === 'admin@toonmart.com');
         } else {
             setIsLoggedIn(false);
@@ -418,11 +430,9 @@ export default function App() {
     const fetchProducts = async () => {
       if (isFirebaseReady) {
         try {
-          // Real-time listener for products
           const unsubscribe = onSnapshot(collection(db, 'products'), (snapshot) => {
              const dbProducts = snapshot.docs.map(doc => {
               const data = doc.data();
-              // Handle legacy data or new data
               const ratingSum = data.ratingSum || (data.rating ? data.rating * 10 : 0);
               const ratingCount = data.ratingCount || (data.rating ? 10 : 0);
               const calculatedRating = ratingCount > 0 ? (ratingSum / ratingCount).toFixed(1) : 0;
@@ -430,12 +440,10 @@ export default function App() {
               return {
                 ...data,
                 id: doc.id,
-                // Default stock to 0 if missing in old data
                 stock: typeof data.stock === 'number' ? data.stock : (data.inStock ? 10 : 0),
                 rating: calculatedRating,
                 ratingSum: ratingSum,
                 ratingCount: ratingCount,
-                // Map the stored string key back to the React Component
                 icon: PRODUCT_ICONS[data.iconKey] || PRODUCT_ICONS['p1'] || <div className="text-4xl">📦</div>
               };
             });
@@ -449,8 +457,6 @@ export default function App() {
           setLoading(false);
         }
       } else {
-        // Fallback for Demo Mode (No keys)
-        // Simulate "Database" with local state if we edited it, otherwise initial
         if (products.length === 0) {
             const demoProducts = INITIAL_PRODUCTS_DATA.map(p => ({
             ...p,
@@ -465,7 +471,7 @@ export default function App() {
     fetchProducts();
   }, [isFirebaseReady]);
 
-  // 3. Fetch Orders (New)
+  // 3. Fetch Orders (Firebase)
   useEffect(() => {
     if (isFirebaseReady && user && !user.isAnonymous) {
         const q = query(collection(db, 'users', user.uid, 'orders'), orderBy('date', 'desc'));
@@ -478,9 +484,8 @@ export default function App() {
             setOrders(orderList);
         });
         return () => unsubscribe();
-    } else {
-        setOrders([]);
     }
+    // Note: Demo orders are loaded in initDemo and managed locally via handlePlaceOrder
   }, [user]);
 
   // 3. Admin: CRUD Operations
@@ -490,9 +495,8 @@ export default function App() {
       ...productForm,
       price: parseFloat(productForm.price),
       discount: parseFloat(productForm.discount),
-      stock: parseInt(productForm.stock), // Inventory
-      inStock: parseInt(productForm.stock) > 0, // Auto-derive
-      // Initialize ratings if new
+      stock: parseInt(productForm.stock), 
+      inStock: parseInt(productForm.stock) > 0, 
       ratingSum: editingProduct ? editingProduct.ratingSum : 0,
       ratingCount: editingProduct ? editingProduct.ratingCount : 0
     };
@@ -510,7 +514,6 @@ export default function App() {
         addToast("Error", err.message, "error");
       }
     } else {
-      // Local Demo Simulation
       setProducts(prev => {
         if (editingProduct) {
           return prev.map(p => p.id === editingProduct.id ? { ...payload, id: p.id, icon: PRODUCT_ICONS[payload.iconKey], rating: p.rating } : p);
@@ -540,7 +543,6 @@ export default function App() {
     });
   };
 
-  // --- RATING FUNCTION ---
   const handleRateProduct = async (userRating) => {
     if (!user) {
         addToast("Whoops!", "Please sign in to rate products!", "error");
@@ -550,7 +552,6 @@ export default function App() {
     if (isFirebaseReady) {
         try {
             const productRef = doc(db, 'products', selectedProduct.id);
-            // Atomic update for average rating
             await updateDoc(productRef, { 
                 ratingSum: increment(userRating),
                 ratingCount: increment(1)
@@ -561,7 +562,6 @@ export default function App() {
             addToast("Error", "Failed to submit rating.", "error");
         }
     } else {
-        // Demo Mode Calculation
         const newSum = (selectedProduct.ratingSum || 0) + userRating;
         const newCount = (selectedProduct.ratingCount || 0) + 1;
         const newAvg = (newSum / newCount).toFixed(1);
@@ -582,7 +582,6 @@ export default function App() {
     }
   };
 
-  // --- PASSWORD RESET REQUEST ---
   const handleForgotPassword = async (e) => {
     e.preventDefault();
     
@@ -592,13 +591,10 @@ export default function App() {
     }
 
     if (!isFirebaseReady) {
-        // --- 1. SIMULATED EMAIL SENT ---
         addToast("Demo Mode", "Simulated email sent! Check console.", "success");
         console.log(`[DEMO] Password reset email sent to ${forgotEmail}`);
-        
-        // --- 2. ADD A BUTTON TO 'OPEN' THE EMAIL ---
         const toastId = Date.now() + 1;
-        addToast("📧 New Email", "Click here to reset your password", "info", () => {
+        addToast("📧 New Email", "Click here to reset your password (Demo)", "info", () => {
              removeToast(toastId);
              setCurrentPage('resetPassword');
         });
@@ -606,9 +602,8 @@ export default function App() {
     }
 
     try {
-      // Direct Firebase to redirect users BACK to this app after clicking the email link
       const actionCodeSettings = {
-        url: window.location.href, // Points to current deployed URL
+        url: window.location.href, 
         handleCodeInApp: true,
       };
       await sendPasswordResetEmail(auth, forgotEmail, actionCodeSettings);
@@ -621,7 +616,6 @@ export default function App() {
     }
   };
   
-  // --- PASSWORD UPDATE (FINAL STEP) ---
   const handleUpdatePassword = async (e) => {
       e.preventDefault();
       const newPass = e.target.newPassword.value;
@@ -641,7 +635,6 @@ export default function App() {
           addToast("Success", "Password updated successfully! Please login.", "success");
           setCurrentPage('login');
       } else {
-          // Verify we have a code from the URL
           if (!resetCode) {
               addToast("Error", "Invalid or missing reset code.", "error");
               return;
@@ -686,7 +679,6 @@ export default function App() {
 
   const closeProductModal = () => setIsProductModalOpen(false);
 
-  // 4. Seed Database (Admin Only)
   const uploadDataToFirestore = async () => {
     if (!isFirebaseReady) return addToast("Config Error", "Firebase is not connected!", "error");
     
@@ -711,9 +703,7 @@ export default function App() {
   };
 
   // --- 5. DATA SYNC (Cart Persistence) ---
-  // A. Firebase: Listen to Real-time Cart Updates
   useEffect(() => {
-    // Only sync if logged in (non-anonymous)
     if (isFirebaseReady && user && !user.isAnonymous) {
       const cartCollection = collection(db, 'users', user.uid, 'cart');
       const unsubscribe = onSnapshot(cartCollection, 
@@ -725,7 +715,6 @@ export default function App() {
       );
       return () => unsubscribe();
     } else {
-        // If not logged in, cart is empty. No local storage fallback.
         setCart([]);
     }
   }, [user]);
@@ -741,7 +730,6 @@ export default function App() {
         return;
     }
     
-    // Inventory Check (Frontend)
     const currentStock = product.stock || 0;
     const itemInCart = cart.find(i => i.productId === product.id);
     const quantityInCart = itemInCart ? itemInCart.quantity : 0;
@@ -752,7 +740,6 @@ export default function App() {
     }
 
     if (!isFirebaseReady) {
-        // Fallback for Demo Mode (No Keys) - Session only
         setCart(prev => {
             const existing = prev.find(item => item.productId === product.id);
             if (existing) {
@@ -765,7 +752,6 @@ export default function App() {
         return;
     }
     
-    // Note: In production, use increment() for atomic updates
     try {
       const existingItem = cart.find(item => item.productId === product.id);
       const cartRef = collection(db, 'users', user.uid, 'cart');
@@ -808,10 +794,8 @@ export default function App() {
       return;
     }
     
-    // Inventory Check (Adding)
     if (delta > 0 && isFirebaseReady) {
-       // Ideally verify with DB, but for now rely on local state assumption of max stock
-       // This is a simplification for a single file demo
+       // Ideally verify with DB
     }
 
     if (!isFirebaseReady) {
@@ -823,17 +807,13 @@ export default function App() {
     await updateDoc(itemRef, { quantity: newQty });
   };
 
-  // --- NAVIGATION & AUTH HELPERS ---
   const handleEmailAuth = async (e) => {
     e.preventDefault();
     const email = e.target.email.value;
     const password = e.target.password.value;
     
     if (!isFirebaseReady) {
-      // Local Demo Simulation
       const fakeUser = { uid: 'demo-user-123', email: email };
-      // We do NOT save to localStorage anymore for Demo users to prevent "stuck" state
-      // localStorage.setItem('toonmart_user', JSON.stringify(fakeUser)); 
       setUser(fakeUser);
       setIsLoggedIn(true);
       setIsAdmin(email === 'admin@toonmart.com');
@@ -859,7 +839,6 @@ export default function App() {
 
   const handleGoogleLogin = async () => {
     if (!isFirebaseReady) {
-      // Demo Mode
       const fakeUser = { 
         uid: 'demo-google-user', 
         email: 'demo-google@toonmart.com', 
@@ -877,7 +856,6 @@ export default function App() {
     try {
       const provider = new GoogleAuthProvider();
       await signInWithPopup(auth, provider);
-      // Auth state listener in useEffect will handle the rest
       setIsLoggedIn(true);
       setCurrentPage('home');
       addToast("Welcome!", "Signed in with Google.", "success");
@@ -887,12 +865,12 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    // Clear everything first
     setIsLoggedIn(false);
     setIsAdmin(false);
     setUser(null);
-    setCart([]); // Clear cart locally immediately
+    setCart([]); 
     setCurrentPage('home');
+    localStorage.removeItem('toonmart_demo_orders'); // Clear demo orders too on logout
 
     if (isFirebaseReady) {
         await signOut(auth);
@@ -902,7 +880,6 @@ export default function App() {
     addToast("See Ya!", "You have been signed out.", "info");
   };
 
-  // --- START CHECKOUT ---
   const startCheckout = () => {
     setIsCartOpen(false);
     if (!isLoggedIn) {
@@ -916,21 +893,15 @@ export default function App() {
     }
   };
 
-  // --- PLACE ORDER ---
   const handlePlaceOrder = async (e) => {
     e.preventDefault();
     setLoading(true);
-    
-    // Simulate processing
     await new Promise(resolve => setTimeout(resolve, 1500));
     
     if (isFirebaseReady && user) {
         try {
             const batch = writeBatch(db);
-            
-            // 1. Create Order
             const orderRef = doc(collection(db, 'users', user.uid, 'orders'));
-            const orderId = orderRef.id;
             batch.set(orderRef, {
                 items: cart,
                 total: cartTotal + 500, // Shipping hardcoded
@@ -938,47 +909,16 @@ export default function App() {
                 status: 'Dropped' // Toon status
             });
 
-            // 2. Decrement Stock & Clear Cart
             cart.forEach(item => {
-                // Decrement Inventory
                 const prodRef = doc(db, 'products', item.productId);
                 batch.update(prodRef, {
                     stock: increment(-item.quantity),
-                    // Optional: You could allow stock to go negative (backorder) or use transactions
                 });
-
-                // Clear Cart Item
                 const cartItemRef = doc(db, 'users', user.uid, 'cart', item.id);
                 batch.delete(cartItemRef);
             });
             
             await batch.commit();
-
-            // 3. SEND EMAIL AUTOMATION (Requires 'Trigger Email' Extension)
-            await addDoc(collection(db, 'mail'), {
-                to: [user.email],
-                message: {
-                subject: `Order #${orderId.slice(-6).toUpperCase()} Confirmed! 📦`,
-                html: `
-                    <div style="font-family: 'Courier New', monospace; padding: 20px; border: 4px solid black; background-color: #fef3c7;">
-                    <h1 style="color: #ef4444; font-weight: 900; text-transform: uppercase;">Order Placed!</h1>
-                    <p><strong>Hi ${user.displayName || 'Schemer'},</strong></p>
-                    <p>Your supplies for your next trap are on the way.</p>
-                    <hr style="border: 2px solid black;" />
-                    <h3>Receipt:</h3>
-                    <ul style="list-style-type: square;">
-                        ${cart.map(item => `<li><strong>${item.name}</strong> (x${item.quantity}) - $${item.price}</li>`).join('')}
-                    </ul>
-                    <p><strong>Shipping (Drop):</strong> $500.00</p>
-                    <h2 style="background-color: #facc15; display: inline-block; padding: 5px; border: 2px solid black;">Total: $${(cartTotal + 500).toFixed(2)}</h2>
-                    <hr style="border: 2px solid black;" />
-                    <p style="font-size: 0.8em; color: #666;">ToonMart Inc. is not liable for gravity failures.</p>
-                    </div>
-                `
-                }
-            });
-            addToast("Email Sent", `Confirmation sent to ${user.email}`, "success");
-
         } catch (error) {
             console.error("Error placing order:", error);
             addToast("Order Failed", error.message, "error");
@@ -986,25 +926,24 @@ export default function App() {
             return;
         }
     } else {
-        // Demo
+        // Demo: Save to LocalStorage so Order History works
         const fakeOrder = { items: cart, total: cartTotal + 500, date: new Date(), status: 'Dropped', id: 'demo-'+Date.now() };
-        setOrders(prev => [fakeOrder, ...prev]);
+        const newOrders = [fakeOrder, ...orders];
+        setOrders(newOrders);
+        localStorage.setItem('toonmart_demo_orders', JSON.stringify(newOrders));
         setCart([]);
-        addToast("Email Sent", `Confirmation simulated to ${user.email}`, "success");
+        addToast("Demo Mode", "Order placed! Check History.", "success");
     }
 
     setLoading(false);
     setOrderPlaced(true);
-    
-    // After 3 seconds, go home
     setTimeout(() => {
         setOrderPlaced(false);
-        setCurrentPage('home'); // Redirect to home OR maybe orders page
+        setCurrentPage('home'); 
         addToast("Kaboom!", "Your package is on the way.", "success");
     }, 3000);
   };
 
-  // --- DERIVED STATE ---
   const cartTotal = cart.reduce((sum, item) => sum + (item.price * item.quantity), 0);
   const cartItemCount = cart.reduce((sum, item) => sum + item.quantity, 0);
 
@@ -1016,7 +955,6 @@ export default function App() {
     });
   }, [products, searchTerm, activeCategory]);
 
-  // --- RENDER HELPERS ---
   const renderProductCard = (product) => (
     <Card 
       key={product.id} 
@@ -1027,7 +965,6 @@ export default function App() {
         window.scrollTo(0, 0);
       }}
     >
-      {/* Admin Controls Overlay */}
       {isAdmin && (
         <div className="absolute top-2 right-2 z-30 flex gap-2" onClick={(e) => e.stopPropagation()}>
              <button 
@@ -1045,7 +982,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Stock Overlay - Checks numeric stock OR boolean flag */}
       {(product.stock <= 0 || !product.inStock) && (
         <div className="absolute inset-0 bg-white/60 z-10 flex items-center justify-center backdrop-blur-[2px] pointer-events-none">
           <div className="bg-red-500 text-white font-black text-2xl px-6 py-2 border-4 border-black transform -rotate-12 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]">
@@ -1084,7 +1020,6 @@ export default function App() {
           </div>
         </div>
         
-        {/* STOCK DISPLAY */}
         <div className="flex justify-between items-center mb-4">
             <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">{product.category}</span>
             {(product.stock > 0 && product.inStock) && (
@@ -1107,7 +1042,6 @@ export default function App() {
     </Card>
   );
 
-  // --- LOADING SCREEN ---
   if (loading) {
     return (
       <div className="min-h-screen bg-blue-300 flex items-center justify-center">
@@ -1121,34 +1055,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-sky-100 font-sans text-slate-900 selection:bg-pink-300 flex flex-col">
       
-      {/* GLOBAL TOAST CONTAINER */}
-      <div className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 pointer-events-none">
-        {toasts.map(toast => (
-          <div 
-            key={toast.id} 
-            onClick={toast.action}
-            className={`pointer-events-auto flex items-start gap-3 p-4 rounded-xl border-4 border-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] min-w-[300px] animate-in slide-in-from-right-full duration-300 ${
-              toast.type === 'error' ? 'bg-red-100 text-red-900' : 
-              toast.type === 'success' ? 'bg-green-100 text-green-900' : 'bg-white text-slate-900'
-            } ${toast.action ? 'cursor-pointer hover:bg-slate-50' : ''}`}
-          >
-            <div className={`p-2 rounded-full border-2 border-black ${
-              toast.type === 'error' ? 'bg-red-400 text-white' : 
-              toast.type === 'success' ? 'bg-green-400 text-white' : 'bg-yellow-400 text-black'
-            }`}>
-              {toast.type === 'error' ? <AlertTriangle className="w-5 h-5"/> : 
-               toast.type === 'success' ? <Check className="w-5 h-5"/> : <Info className="w-5 h-5"/>}
-            </div>
-            <div className="flex-1">
-              <h4 className="font-black uppercase text-sm mb-1">{toast.title}</h4>
-              <p className="font-bold text-sm leading-tight opacity-90">{toast.message}</p>
-            </div>
-            <button onClick={(e) => { e.stopPropagation(); removeToast(toast.id); }} className="hover:bg-black/10 p-1 rounded"><X className="w-4 h-4"/></button>
-          </div>
-        ))}
-      </div>
-
-      {/* CONFIRMATION MODAL */}
+      <ToastContainer toasts={toasts} removeToast={removeToast} />
       <ConfirmModal 
         isOpen={confirmModal.isOpen} 
         title={confirmModal.title} 
@@ -1214,7 +1121,6 @@ export default function App() {
               )}
             </Button>
 
-            {/* Menu Dropdown */}
             <div className="relative">
                 <button 
                     onClick={() => setIsUserMenuOpen(!isUserMenuOpen)}
@@ -1227,7 +1133,6 @@ export default function App() {
                     )}
                 </button>
 
-                {/* Dropdown Content */}
                 {isUserMenuOpen && (
                     <>
                         <div className="fixed inset-0 z-40" onClick={() => setIsUserMenuOpen(false)}></div>
@@ -1392,6 +1297,60 @@ export default function App() {
             </div>
           )}
         </>
+      )}
+
+      {/* ORDER HISTORY PAGE */}
+      {currentPage === 'orders' && (
+         <main id="main-content" className="max-w-4xl mx-auto px-4 py-12 min-h-[80vh]">
+            <div className="flex items-center gap-4 mb-8">
+                <Button 
+                  variant="secondary" 
+                  onClick={() => setCurrentPage('home')}
+                  className="h-12 w-auto px-6"
+                >
+                  <ArrowLeft className="w-5 h-5"/> Back
+                </Button>
+                <h2 className="text-4xl font-black text-slate-800">MY ORDER HISTORY</h2>
+            </div>
+            
+            {orders.length === 0 ? (
+                <div className="text-center py-20 bg-white border-4 border-black rounded-3xl shadow-[8px_8px_0px_0px_rgba(0,0,0,1)]">
+                    <div className="text-6xl mb-4">🕸️</div>
+                    <h3 className="text-2xl font-black text-slate-400">NO ORDERS YET</h3>
+                    <p className="text-slate-500 font-bold mt-2">Time to start scheming!</p>
+                </div>
+            ) : (
+                <div className="space-y-6">
+                    {orders.map(order => (
+                        <Card key={order.id} className="p-6">
+                            <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 pb-4 border-b-2 border-slate-100">
+                                <div>
+                                    <h4 className="font-black text-lg">Order #{order.id.slice(-6).toUpperCase()}</h4>
+                                    <p className="text-sm font-bold text-slate-400">
+                                        {order.date ? order.date.toLocaleDateString() : 'Unknown Date'}
+                                    </p>
+                                </div>
+                                <div className="mt-2 md:mt-0 flex gap-2">
+                                    <Badge color="bg-blue-500 text-white">{order.status}</Badge>
+                                    <span className="font-black text-xl">${order.total?.toFixed(2)}</span>
+                                </div>
+                            </div>
+                            <div className="space-y-2">
+                                {order.items.map((item, idx) => (
+                                    <div key={idx} className="flex justify-between items-center text-sm font-bold">
+                                        <span className="flex items-center gap-2">
+                                            <span className="bg-slate-100 px-2 rounded text-slate-500">x{item.quantity}</span>
+                                            {item.name}
+                                        </span>
+                                        <span>${(item.price * item.quantity).toFixed(2)}</span>
+                                    </div>
+                                ))}
+                            </div>
+                        </Card>
+                    ))}
+                </div>
+            )}
+         </main>
       )}
 
       {/* PRODUCT DETAILS PAGE */}
